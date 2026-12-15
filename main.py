@@ -26,7 +26,10 @@ def main():
         # Step 2: Read Data from AWS SQS Queue
         logging.info("Reading data from AWS SQS Queue...")
         sqs_queue_name = config.SQS_QUEUE_NAME
-        data = sqs.read_data_from_sqs(sqs_queue_name)
+        data, acknowledge = sqs.receive_batch(sqs_queue_name)
+        if not data:
+            logging.info("No login events available.")
+            return
 
         # Step 3: Transform the Data
         logging.info("Transforming the data...")
@@ -41,12 +44,13 @@ def main():
         # Step 5: Write to Postgres Database
         logging.info("Writing data to Postgres Database...")
         postgres.write_to_postgres(transformed_data)
+        acknowledge()
 
         logging.info("Data processing and writing to Postgres completed successfully!")
 
     except Exception as e:
         logging.error(f"Error: {str(e)}")
-        # You may choose to log the error or send an alert/notification here.
+        raise
 
 if __name__ == "__main__":
     main()
