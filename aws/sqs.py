@@ -2,12 +2,14 @@ import json
 
 import boto3
 
+import config
 
-def receive_batch(queue_name):
+
+def receive_batch(queue_name, *, include_ids=False):
     """Return parsed login events and a callback to acknowledge the whole batch."""
     client = boto3.client(
         "sqs",
-        endpoint_url="http://localhost:4566",
+        endpoint_url=config.SQS_ENDPOINT,
         region_name="us-east-1",
         aws_access_key_id="test",
         aws_secret_access_key="test",
@@ -26,6 +28,8 @@ def receive_batch(queue_name):
         for message in messages:
             client.delete_message(QueueUrl=url, ReceiptHandle=message["ReceiptHandle"])
 
+    if include_ids:
+        return records, [message["MessageId"] for message in messages], acknowledge
     return records, acknowledge
 
 
