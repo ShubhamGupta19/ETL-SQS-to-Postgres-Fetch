@@ -1,3 +1,5 @@
+from datetime import date
+
 import psycopg2
 import config
 
@@ -87,7 +89,12 @@ def write_to_postgres(data):
     try:
         with get_connection() as connection, connection.cursor() as cursor:
             for record in data:
-                record['create_date'] = record['create_date'].strftime('%Y-%m-%d')
+                # JSON dates arrive as strings. Use the ingestion date when omitted.
+                created = record.get("create_date") or date.today()
+                if isinstance(created, str):
+                    created = date.fromisoformat(created)
+                # The supplied PostgreSQL schema stores only the major version.
+                major_version = int(str(record["app_version"]).split(".", 1)[0])
                 cursor.execute("""
                     INSERT INTO user_logins(user_id, device_type, masked_ip, masked_device_id, locale, app_version, create_date)
                     VALUES (%s, %s, %s, %s, %s, %s, %s)
@@ -97,8 +104,8 @@ def write_to_postgres(data):
                     record['masked_ip'],
                     record['masked_device_id'],
                     record['locale'],
-                    record['app_version'],
-                    record['create_date']
+                    major_version,
+                    created
                 ))
             connection.commit()
     except Exception as e:
