@@ -1,124 +1,80 @@
-# Fetch Rewards Data Engineering ETL Application
-### Project Description
-The Fetch Rewards Data Engineering ETL (Extract, Transform, Load) application is designed to read JSON data from an AWS SQS (Simple Queue Service) queue, perform data transformation to mask sensitive information, and then write the processed data to a PostgreSQL database. The application is developed using Python and utilizes several libraries and tools to efficiently handle the data pipeline.
+# 📨 Login Events · SQS to PostgreSQL
 
-## Tech Stack Used
-  1. Programming Language: Python
-  2. Libraries: psycopg2, boto3, awscli-local
-  3. Database: PostgreSQL
-    
-## Infrastructure Required.
+![Python](https://img.shields.io/badge/Python-Boto3-285780?logo=python&logoColor=white) ![LocalStack](https://img.shields.io/badge/LocalStack-SQS-92430D) ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-336791?logo=postgresql&logoColor=white) ![Docker](https://img.shields.io/badge/Docker-Compose-135D83?logo=docker&logoColor=white)
 
-  1. Docker: Containerization and deployment
-  2. Docker Compose: Defining multi-container environment
-  3. Localstack: Emulating local AWS services (SQS)
-  4. PostgreSQL: Storing transformed data
+Load a batch of login events into PostgreSQL while keeping raw IP addresses and device IDs out of the destination table. The Fetch Rewards exercise runs locally using a simulated SQS queue and a PostgreSQL container.
 
-### Functional Flow
+[Run locally](#run-locally) · [Check the result](#check-the-result) · [Read the worker](main.py)
 
-    1. The aws module interacts with the localstack-based SQS service to read JSON data representing user login behavior.
-    2. Data is fetched from the SQS queue, and sensitive fields like device_id and ip are masked to protect user privacy while still allowing duplicate identification.
-    3. The transformed data is then passed to the database module, which utilizes psycopg2 to interact with the PostgreSQL database.
-    4. If the user_logins table does not exist, the database module creates the table based on the provided DDL (Data Definition Language).
-    5. The transformed records are inserted into the user_logins table within the PostgreSQL database.
+## Message lifecycle
 
+```mermaid
+sequenceDiagram
+    participant Q as LocalStack SQS
+    participant W as Python worker
+    participant DB as PostgreSQL
+    W->>Q: Poll for up to 10 messages
+    Q-->>W: JSON events and receipt handles
+    W->>W: Hash identifiers and normalize fields
+    W->>DB: Insert batch
+    alt Transaction commits
+        DB-->>W: Commit confirmed
+        W->>Q: Delete acknowledged messages
+    else Processing or write fails
+        Note over W,Q: Unacknowledged messages become visible again
+    end
+```
 
-### Step 1: Clone the repository
+## What gets stored?
+
+| Incoming field | PostgreSQL value |
+| --- | --- |
+| `ip`, `device_id` | SHA-256 hex digests in `masked_ip` and `masked_device_id` |
+| `app_version` | Integer major version, e.g. `2.4.1` becomes `2` |
+| `create_date` | ISO date or the worker’s local date if missing |
+| `user_id`, `device_type`, `locale` | Original values |
+
+The [masking function](utils/pii_masking.py) produces repeatable hashes, so analysts can group repeated devices. This is pseudonymization. Predictable inputs such as IP addresses can still be guessed.
+
+## Run locally
+
+Use Python 3.10+, Docker Compose v2, and a POSIX shell. Start only the two infrastructure services because the [SQS client](aws/sqs.py) connects through localhost.
+
 ```bash
 git clone https://github.com/ShubhamGupta19/ETL-SQS-to-Postgres-Fetch.git
+cd ETL-SQS-to-Postgres-Fetch
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+docker compose up -d localstack postgres
+docker compose exec postgres pg_isready -U postgres
 ```
 
-### Step 2- Create a conda environment after opening the repository
+Set the placeholders in [config.py](config.py) using the local values from [docker-compose.yml](docker-compose.yml).
+
+| Setting | Local value |
+| --- | --- |
+| `SQS_QUEUE_NAME` | `login-queue` |
+| `DB_HOST`, `DB_PORT` | `localhost`, `5432` |
+| `DB_NAME`, `DB_USER` | `postgres`, `postgres` |
+| `DB_PASSWORD` | The Compose service’s `POSTGRES_PASSWORD` |
+
+Wait for the services to finish starting. Run `python main.py` once per batch. An empty poll can take 20 seconds.
+
+## Check the result
+
+After a successful nonempty batch, check the destination without printing identifiers.
 
 ```bash
-conda create -n fetch python=3.7.6 -y
+docker compose exec postgres psql -U postgres -d postgres -c "
+SELECT count(*) AS rows_loaded,
+       count(*) FILTER (WHERE length(masked_ip) = 64
+                         AND length(masked_device_id) = 64) AS valid_lengths
+FROM user_logins;"
 ```
 
-```bash
-conda activate fetch
-```
+On a clean database, both counts should match and be positive. Run `docker compose down` when finished.
 
-### Step 3 - Install the requirements
-```bash
-pip install -r requirements.txt
-```
+## Delivery tradeoffs
 
-### Step 4 - Insert Values in the config.py file
-```bash
-# Configuration settings
-SQS_QUEUE_NAME = #######
-DB_HOST = 'localhost'
-DB_PORT = '5432'
-DB_NAME = 'postgres'
-DB_USER = #######
-DB_PASSWORD = ######
-
-```
-
-### Step 5. - Launch the application along with localstack and PostgreSQL containers 
-```bash
-docker-compose up -d
-```
-
-### Step 6. - Run the ETL Script
-```bash
-python main.py
-```
-### Step 7. Testing Local Access
-To retrieve a message from the queue, utilize the awslocal tool:
-  ```
-  awslocal sqs receive-message --queue-url http://localhost:4566/000000000000/login-queue
-  ```
-To establish a connection with the PostgreSQL database and confirm the table's existence, execute the following command:
-  ```
-  psql -d postgres -U postgres -p 5432 -h localhost -W
-  ```
-Afterward, run the subsequent SQL command:
-```
-  SELECT * FROM user_logins;
-  ```
-
-
-## Directory Structure
-```bash
-FetchApp/
-├── aws/
-│   ├── __init__.py                # Package for AWS related functions and utilities
-│   ├── sqs.py                     # Module for reading data from AWS SQS Queue
-├── database/
-│   ├── __init__.py                # Package for database related functions and utilities
-│   ├── postgres.py                # Module for writing data to PostgreSQL database
-├── utils/
-│   ├── __init__.py                # Package for general utility functions
-│   └── pii_masking.py             # Module containing functions for PII masking
-├── config.py                      # Configuration file with database and AWS settings
-├── docker-compose.yml             # Docker Compose configuration for running test environment
-├── Dockerfile                     # Dockerfile for building the application image
-├── requirements.txt               # List of Python dependencies
-└── main.py                        # Main script to execute the ETL process
-
-
-```
-
-## Next Steps
-If additional time were available, the project could be expanded with the following improvements:
-
-    1. Implementing a more robust error handling mechanism for handling exceptions during data processing and database interactions.
-    2. Enhancing data validation to ensure the correctness of input JSON data.
-    3. Scaling the application for larger datasets by optimizing data processing and introducing parallel processing techniques.
-    4. Implementing a more secure method for storing database credentials and AWS access keys, such as using environment variables or configuration files.
-    5. Writing testing files for each and every module.
-
-## Deployment and Production-Ready Considerations:
-
-    1. For production deployment, the application can be containerized and orchestrated using Kubernetes for efficient scaling and management.
-    2. Additional monitoring and alerting systems can be implemented to track application health and performance.
-    3. An infrastructure-as-code (IaC) approach using tools like Terraform can be adopted for automating the setup of AWS resources in a production environment.
-    4. The application can be further optimized for handling high-volume data and processing real-time data streams.
-
-## Assumptions
-    1. The provided data in the SQS queue follows a specific JSON schema and contains the necessary fields for processing.
-    2. The PostgreSQL database credentials are accessible and correct for establishing a connection.
-    3. Localstack simulates the AWS SQS service adequately for local testing and development.
-    
-
+The worker acknowledges messages after [PostgreSQL commits](database/postgres.py). If the worker stops between commit and acknowledgment, or processing exceeds the 30-second visibility timeout, a message may be delivered twice. The table has no unique event key. A durable event ID with a uniqueness constraint would make retries safer.
