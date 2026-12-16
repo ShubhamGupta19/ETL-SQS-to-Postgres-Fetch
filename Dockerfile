@@ -1,14 +1,9 @@
-# Set the base image
-FROM python:3.9-slim
-
-# Set the working directory in the container
+FROM python:3.12-slim
 WORKDIR /app
-
-# Copy the application files to the container
-COPY . /app
-
-# Install required dependencies
-RUN pip install -r "requirements.txt"
-
-# Command to run the application
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+COPY aws/ aws/
+COPY database/ database/
+COPY utils/ utils/
+COPY main.py config.py ./
 CMD ["python", "main.py"]

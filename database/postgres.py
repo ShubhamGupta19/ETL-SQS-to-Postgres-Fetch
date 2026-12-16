@@ -1,105 +1,75 @@
+from contextlib import closing
+from datetime import date
+
 import psycopg2
+
 import config
 
 
 def get_connection():
-    """
-    Get a connection to the PostgreSQL database using the configuration settings.
-
-    Returns:
-        psycopg2.extensions.connection: The PostgreSQL database connection object.
-
-    Raises:
-        Exception: If there is an error while connecting to the database.
-    """
-    try:
-        connection = psycopg2.connect(
-            host=config.DB_HOST,
-            port=config.DB_PORT,
-            dbname=config.DB_NAME,
-            user=config.DB_USER,
-            password=config.DB_PASSWORD
-        )
-        return connection
-    except psycopg2.Error as e:
-        raise Exception("Error: Unable to connect to the database.") from e
+    return psycopg2.connect(
+        host=config.DB_HOST, port=config.DB_PORT, dbname=config.DB_NAME,
+        user=config.DB_USER, password=config.DB_PASSWORD, connect_timeout=5,
+    )
 
 
 def check_table_exists(table_name):
-    """
-    Check if the given table exists in the PostgreSQL database.
+    with closing(get_connection()) as conn, conn.cursor() as cursor:
+        cursor.execute("SELECT to_regclass(%s) IS NOT NULL", (table_name,))
+        return cursor.fetchone()[0]
 
-    Args:
-        table_name (str): The name of the table to check.
 
-    Returns:
-        bool: True if the table exists, False otherwise.
-
-    Raises:
-        Exception: If there is an error while checking the table existence.
-    """
-    try:
-        with get_connection() as connection, connection.cursor() as cursor:
-            query = f"SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = '{table_name}')"
-            cursor.execute(query)
-            return cursor.fetchone()[0]
-    except psycopg2.Error as e:
-        raise Exception("Error while checking table existence.") from e
+def ensure_schema(cursor):
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS user_logins (
+            user_id varchar(128), device_type varchar(32),
+            masked_ip varchar(256), masked_device_id varchar(256),
+            locale varchar(32), app_version integer, create_date date
+        )
+    """)
+    # A separate ledger keeps existing seven-column exercise tables compatible.
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS processed_logins (
+            queue_name text, message_id text,
+            PRIMARY KEY (queue_name, message_id)
+        )
+    """)
 
 
 def create_user_logins_table():
-    """
-    Create the 'user_logins' table in the PostgreSQL database if it does not exist.
+    with closing(get_connection()) as conn, conn, conn.cursor() as cursor:
+        ensure_schema(cursor)
 
-    Raises:
-        Exception: If there is an error while creating the table.
-    """
-    table_name = 'user_logins'
-    if not check_table_exists(table_name):
-        try:
-            with get_connection() as connection, connection.cursor() as cursor:
+
+def write_to_postgres(data, message_ids=None):
+    """Claim each delivery and insert its row in one transaction."""
+    if message_ids is not None and len(message_ids) != len(data):
+        raise ValueError("Expected one message ID per login")
+
+    inserted = 0
+    with closing(get_connection()) as conn, conn, conn.cursor() as cursor:
+        ensure_schema(cursor)
+        for index, record in enumerate(data):
+            if message_ids is not None:
                 cursor.execute("""
-                    CREATE TABLE IF NOT EXISTS user_logins(
-                        user_id varchar(128),
-                        device_type varchar(32),
-                        masked_ip varchar(256),
-                        masked_device_id varchar(256),
-                        locale varchar(32),
-                        app_version integer,
-                        create_date date
-                    );
-                """)
-                connection.commit()
-        except psycopg2.Error as e:
-            raise Exception("Error while creating user_logins table.") from e
+                    INSERT INTO processed_logins (queue_name, message_id)
+                    VALUES (%s, %s) ON CONFLICT DO NOTHING
+                """, (config.SQS_QUEUE_NAME, message_ids[index]))
+                if cursor.rowcount == 0:
+                    continue
 
-
-def write_to_postgres(data):
-    """
-    Write data to the 'user_logins' table in the PostgreSQL database.
-
-    Args:
-        data (list of dict): List of records to insert into the table.
-
-    Raises:
-        Exception: If there is an error while writing to the database.
-    """
-    try:
-        with get_connection() as connection, connection.cursor() as cursor:
-            for record in data:
-                record['create_date'] = record['create_date'].strftime('%Y-%m-%d')
-                cursor.execute("""
-                    INSERT INTO user_logins(user_id, device_type, masked_ip, masked_device_id, locale, app_version, create_date)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s)
-                """, (
-                    record['user_id'],
-                    record['device_type'],
-                    record['masked_ip'],
-                    record['masked_device_id'],
-                    record['locale'],
-                    record['app_version'],
-                    record['create_date']
-                ))
-            connection.commit()
-    except Exception as e:
-        raise Exception(f"Error while writing to Postgres: {str(e)}") from e
+            created = record.get("create_date") or date.today()
+            if isinstance(created, str):
+                created = date.fromisoformat(created)
+            major = int(str(record["app_version"]).split(".", 1)[0])
+            cursor.execute("""
+                INSERT INTO user_logins (
+                    user_id, device_type, masked_ip, masked_device_id,
+                    locale, app_version, create_date
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s)
+            """, (
+                record["user_id"], record["device_type"], record["masked_ip"],
+                record["masked_device_id"], record.get("locale"), major, created,
+            ))
+            inserted += 1
+    return inserted
