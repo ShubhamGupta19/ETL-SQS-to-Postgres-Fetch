@@ -2,11 +2,15 @@
 
 ![Python](https://img.shields.io/badge/Python-Boto3-285780?logo=python&logoColor=white) ![LocalStack](https://img.shields.io/badge/LocalStack-SQS-92430D) ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-336791?logo=postgresql&logoColor=white) ![Docker](https://img.shields.io/badge/Docker-Compose-135D83?logo=docker&logoColor=white)
 
-A login can reach PostgreSQL twice if a worker crashes after committing a batch but before it deletes the SQS messages. This Python worker remembers which messages it has stored, so a retry can finish the job without counting the same delivery twice.
-
 [Try the example](#try-the-example) · [Architecture](#architecture) · [Run locally](#run-locally) · [Tests](#tests) · [Trade-offs](#trade-offs)
 
-## Try the example
+## Project overview
+
+A login can reach PostgreSQL twice if a worker crashes after committing a batch but before it deletes the SQS messages. This Python worker remembers which messages it has stored, so a retry can finish the job without counting the same delivery twice.
+
+## Results and demonstration
+
+### Try the example
 
 The [sample login](examples/login.json) comes from an Android device running version `2.4.1`. Analysts can group logins by device without storing the original device ID or IP address in the destination table.
 
@@ -27,7 +31,9 @@ PYTHONPATH=tests python -m unittest test_pipeline.PipelineTests.test_replay_and_
 
 The test starts a temporary PostgreSQL cluster, checks each insert count, then removes the cluster. A successful run ends in `OK`.
 
-## Architecture
+## System architecture
+
+### Architecture
 
 ```mermaid
 flowchart TD
@@ -51,7 +57,13 @@ flowchart TD
 
 The [queue client](aws/sqs.py) passes the message IDs and a deletion callback to the [worker](main.py). The [database writer](database/postgres.py) records each new ID and login in the same transaction. A failed batch rolls back both writes. A failed deletion leaves the committed IDs available for the next attempt.
 
-### What reaches the database
+## Technology stack
+
+### Tech stack flow
+
+![SQS · LocalStack to Python · boto3 to PostgreSQL to SQS · LocalStack](docs/tech-stack-flow.svg)
+
+## Data modeling
 
 | Input | Stored value | Example |
 | --- | --- | --- |
@@ -63,11 +75,9 @@ The [queue client](aws/sqs.py) passes the message IDs and a deletion callback to
 
 The separate ledger preserves the original seven-column login table. Existing rows have no historical message IDs, so deduplication starts with the first delivery processed by this version.
 
-## Tech stack flow
+## Getting started
 
-![SQS · LocalStack to Python · boto3 to PostgreSQL to SQS · LocalStack](docs/tech-stack-flow.svg)
-
-## Run locally
+### Run locally
 
 This project builds on the Fetch Rewards data engineering exercise. The [Compose file](docker-compose.yml) uses its preloaded LocalStack and PostgreSQL images. Use Docker Compose v2 with ports 4566 and 5432 free.
 
@@ -85,7 +95,7 @@ docker compose run --rm --build app
 
 The worker polls for up to 20 seconds. A successful nonempty run logs received, inserted, and skipped counts. Run it again for the next batch. If the queue is empty, the worker exits before creating tables.
 
-### Verify the output
+#### Verify the output
 
 After a nonempty batch, check the stored records without displaying identifiers.
 
@@ -120,7 +130,9 @@ Compose overrides the hostnames for container networking. The queue client uses 
 
 </details>
 
-## Tests
+## Testing
+
+### Tests
 
 With the development dependencies installed, run the full suite.
 
@@ -136,7 +148,9 @@ python -m unittest discover -s tests -v
 
 Moto simulates SQS. The database tests use an isolated PostgreSQL process through pgserver. They require permission to open a local socket. To run only the worker tests, use `PYTHONPATH=tests python -m unittest test_pipeline.WorkerTests -v`.
 
-## Trade-offs
+## Limitations and future enhancements
+
+### Trade-offs
 
 - **Delivery identity.** A producer can submit the same logical event twice under different message IDs. Deduplicating that case requires a stable event ID from the producer.
 - **Batch failures.** One malformed event can repeatedly delay valid neighbors. A dead-letter queue and per-message validation would isolate those failures.
