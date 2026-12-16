@@ -6,10 +6,6 @@ A login can reach PostgreSQL twice if a worker crashes after committing a batch 
 
 [Try the example](#try-the-example) · [Architecture](#architecture) · [Run locally](#run-locally) · [Tests](#tests) · [Trade-offs](#trade-offs)
 
-## Tech stack flow
-
-![SQS · LocalStack to Python · boto3 to PostgreSQL to SQS · LocalStack](docs/tech-stack-flow.svg)
-
 ## Try the example
 
 The [sample login](examples/login.json) comes from an Android device running version `2.4.1`. Analysts can group logins by device without storing the original device ID or IP address in the destination table.
@@ -66,6 +62,10 @@ The [queue client](aws/sqs.py) passes the message IDs and a deletion callback to
 | `user_id`, `device_type`, `locale` | Original values in `user_logins` | `demo-42`, `android`, `en_US` |
 
 The separate ledger preserves the original seven-column login table. Existing rows have no historical message IDs, so deduplication starts with the first delivery processed by this version.
+
+## Tech stack flow
+
+![SQS · LocalStack to Python · boto3 to PostgreSQL to SQS · LocalStack](docs/tech-stack-flow.svg)
 
 ## Run locally
 
