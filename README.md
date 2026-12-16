@@ -6,6 +6,10 @@ A login can reach PostgreSQL twice if a worker crashes after committing a batch 
 
 [Try the example](#try-the-example) · [Architecture](#architecture) · [Run locally](#run-locally) · [Tests](#tests) · [Trade-offs](#trade-offs)
 
+## Tech stack flow
+
+![SQS · LocalStack to Python · boto3 to PostgreSQL to SQS · LocalStack](docs/tech-stack-flow.svg)
+
 ## Try the example
 
 The [sample login](examples/login.json) comes from an Android device running version `2.4.1`. Analysts can group logins by device without storing the original device ID or IP address in the destination table.
